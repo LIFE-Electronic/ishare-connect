@@ -110,6 +110,14 @@ async fn validate_party(
     payload: &Value,
     allowed_dataspaces: Option<AllowedDataspaces>,
 ) -> Result<Party, ValidatePartyError> {
+    validate_party_for(payload, allowed_dataspaces, &["iSHARE".into()]).await
+}
+
+async fn validate_party_for(
+    payload: &Value,
+    allowed_dataspaces: Option<AllowedDataspaces>,
+    framework_ids: &[String],
+) -> Result<Party, ValidatePartyError> {
     let pki = TestPki::new();
     let (_server, registry, _) = registry_serving(
         &pki,
@@ -120,7 +128,12 @@ async fn validate_party(
     )
     .await;
     registry
-        .validate_party(chrono::Utc::now(), DOCUMENTED_PARTY_ID, "access-token")
+        .validate_party(
+            chrono::Utc::now(),
+            DOCUMENTED_PARTY_ID,
+            "access-token",
+            framework_ids,
+        )
         .await
 }
 
@@ -183,7 +196,89 @@ async fn validate_party_rejects_party_without_active_framework_compliance() {
 
     let result = validate_party(&payload, None).await;
 
-    assert!(matches!(result, Err(ValidatePartyError::Inactive(_))));
+    assert!(matches!(
+        result,
+        Err(ValidatePartyError::MissingFrameworkCompliance { .. })
+    ));
+}
+
+#[tokio::test]
+async fn validate_party_rejects_membership_alone_when_compliance_is_required() {
+    let mut payload = documented_payload(PARTY_PAYLOAD);
+    payload["partyInfo"]["claims"] = json!([membership_claim("EU.DSP.EXAMPLE", "active")]);
+
+    let requested = ["DMI".to_owned(), "iSHARE".to_owned()];
+    let error = validate_party_for(
+        &payload,
+        Some(example_dataspace_without_agreements()),
+        &requested,
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            r#"Party {DOCUMENTED_PARTY_ID} has no active framework compliance claim for any of ["DMI", "iSHARE"]"#
+        )
+    );
+    assert!(matches!(
+        error,
+        ValidatePartyError::MissingFrameworkCompliance { client_id, framework_ids }
+            if client_id == DOCUMENTED_PARTY_ID && framework_ids == requested
+    ));
+}
+
+#[tokio::test]
+async fn validate_party_accepts_any_allowed_framework_across_multiple_claims() {
+    let mut payload = documented_payload(PARTY_PAYLOAD);
+    let mut claim = payload["partyInfo"]["claims"][0].clone();
+    claim["id"] = json!("second-compliance");
+    claim["frameworkId"] = json!("DMI");
+    add_claim(&mut payload, claim);
+
+    let result = validate_party_for(&payload, None, &["other".into(), "DMI".into()]).await;
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[tokio::test]
+async fn validate_party_requires_active_status_and_allowed_id_on_the_same_claim() {
+    let mut payload = documented_payload(PARTY_PAYLOAD);
+    let mut claim = payload["partyInfo"]["claims"][0].clone();
+    claim["id"] = json!("inactive-compliance");
+    claim["frameworkId"] = json!("DMI");
+    claim["status"] = json!("inactive");
+    add_claim(&mut payload, claim);
+
+    let result = validate_party_for(&payload, None, &["DMI".into()]).await;
+    assert!(matches!(
+        result,
+        Err(ValidatePartyError::MissingFrameworkCompliance { .. })
+    ));
+}
+
+#[tokio::test]
+async fn validate_party_skips_only_framework_check_for_empty_list() {
+    let mut payload = documented_payload(PARTY_PAYLOAD);
+    payload["partyInfo"]["claims"] = json!([membership_claim("EU.DSP.EXAMPLE", "active")]);
+
+    let result =
+        validate_party_for(&payload, Some(example_dataspace_without_agreements()), &[]).await;
+    assert!(result.is_ok(), "{result:?}");
+
+    let result = validate_party_for(&payload, Some(example_dataspace()), &[]).await;
+    assert!(matches!(
+        result,
+        Err(ValidatePartyError::DataspaceMembershipNotFound(_))
+    ));
+
+    payload["partyInfo"]["claims"][0]["status"] = json!("inactive");
+    let result =
+        validate_party_for(&payload, Some(example_dataspace_without_agreements()), &[]).await;
+    assert!(matches!(
+        result,
+        Err(ValidatePartyError::DataspaceMembershipNotFound(_))
+    ));
 }
 
 #[tokio::test]

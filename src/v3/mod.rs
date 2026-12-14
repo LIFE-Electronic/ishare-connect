@@ -488,24 +488,35 @@ impl ParticipantRegistry {
         false
     }
 
+    /// Require any listed framework. An empty list skips the compliance check.
     pub async fn validate_party(
         &self,
         now: chrono::DateTime<chrono::Utc>,
         client_id: &str,
         satellite_access_token: &str,
+        framework_ids: &[String],
     ) -> Result<Party, ValidatePartyError> {
         let party = match self.fetch_party(client_id, satellite_access_token).await? {
             Some(party) => party,
             None => return Err(ValidatePartyError::NotFound(client_id.to_owned())),
         };
 
-        let compliance = match party
-            .claims
-            .iter()
-            .find(|claim| claim.claim_type == "frameworkCompliance" && claim.status == "active")
-        {
-            Some(compliance) => compliance,
-            None => return Err(ValidatePartyError::Inactive(client_id.to_owned())),
+        let compliance = if framework_ids.is_empty() {
+            None
+        } else {
+            let claim = party.claims.iter().find(|claim| {
+                claim.claim_type == "frameworkCompliance"
+                    && claim.status == "active"
+                    && claim
+                        .attribute("frameworkId")
+                        .is_some_and(|id| framework_ids.iter().any(|allowed| allowed == id))
+            });
+            Some(
+                claim.ok_or_else(|| ValidatePartyError::MissingFrameworkCompliance {
+                    client_id: client_id.to_owned(),
+                    framework_ids: framework_ids.to_vec(),
+                })?,
+            )
         };
 
         if !self.dataspace_agreement_exists(&party) {
@@ -518,7 +529,7 @@ impl ParticipantRegistry {
             ));
         }
 
-        if let Some(end_date) = &compliance.end_date {
+        if let Some(end_date) = compliance.and_then(|claim| claim.end_date.as_deref()) {
             let end_date = chrono::DateTime::parse_from_rfc3339(end_date).context(format!(
                 "Error parsing framework compliance end date {end_date}"
             ))?;
@@ -536,8 +547,13 @@ impl ParticipantRegistry {
 pub enum ValidatePartyError {
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
-    #[error("The ishare party {0} is currently not active")]
-    Inactive(String),
+    #[error(
+        "Party {client_id} has no active framework compliance claim for any of {framework_ids:?}"
+    )]
+    MissingFrameworkCompliance {
+        client_id: String,
+        framework_ids: Vec<String>,
+    },
     #[error("The ishare party {0} does not seem to exist")]
     NotFound(String),
     #[error("no active membership with the required agreements found for dataspaces: {0}")]
