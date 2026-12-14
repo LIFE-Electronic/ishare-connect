@@ -196,7 +196,10 @@ async fn validate_party_rejects_party_without_active_framework_compliance() {
 
     let result = validate_party(&payload, None).await;
 
-    assert!(matches!(result, Err(ValidatePartyError::Inactive(_))));
+    assert!(matches!(
+        result,
+        Err(ValidatePartyError::MissingFrameworkCompliance { .. })
+    ));
 }
 
 #[tokio::test]
@@ -204,9 +207,26 @@ async fn validate_party_rejects_membership_alone_when_compliance_is_required() {
     let mut payload = documented_payload(PARTY_PAYLOAD);
     payload["partyInfo"]["claims"] = json!([membership_claim("EU.DSP.EXAMPLE", "active")]);
 
-    let result = validate_party(&payload, Some(example_dataspace_without_agreements())).await;
+    let requested = ["DMI".to_owned(), "iSHARE".to_owned()];
+    let error = validate_party_for(
+        &payload,
+        Some(example_dataspace_without_agreements()),
+        &requested,
+    )
+    .await
+    .unwrap_err();
 
-    assert!(matches!(result, Err(ValidatePartyError::Inactive(_))));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            r#"Party {DOCUMENTED_PARTY_ID} has no active framework compliance claim for any of ["DMI", "iSHARE"]"#
+        )
+    );
+    assert!(matches!(
+        error,
+        ValidatePartyError::MissingFrameworkCompliance { client_id, framework_ids }
+            if client_id == DOCUMENTED_PARTY_ID && framework_ids == requested
+    ));
 }
 
 #[tokio::test]
@@ -231,7 +251,10 @@ async fn validate_party_requires_active_status_and_allowed_id_on_the_same_claim(
     add_claim(&mut payload, claim);
 
     let result = validate_party_for(&payload, None, &["DMI".into()]).await;
-    assert!(matches!(result, Err(ValidatePartyError::Inactive(_))));
+    assert!(matches!(
+        result,
+        Err(ValidatePartyError::MissingFrameworkCompliance { .. })
+    ));
 }
 
 #[tokio::test]

@@ -511,7 +511,12 @@ impl ParticipantRegistry {
                         .attribute("frameworkId")
                         .is_some_and(|id| framework_ids.iter().any(|allowed| allowed == id))
             });
-            Some(claim.ok_or_else(|| ValidatePartyError::Inactive(client_id.to_owned()))?)
+            Some(
+                claim.ok_or_else(|| ValidatePartyError::MissingFrameworkCompliance {
+                    client_id: client_id.to_owned(),
+                    framework_ids: framework_ids.to_vec(),
+                })?,
+            )
         };
 
         if !self.dataspace_agreement_exists(&party) {
@@ -542,8 +547,13 @@ impl ParticipantRegistry {
 pub enum ValidatePartyError {
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
-    #[error("The ishare party {0} is currently not active")]
-    Inactive(String),
+    #[error(
+        "Party {client_id} has no active framework compliance claim for any of {framework_ids:?}"
+    )]
+    MissingFrameworkCompliance {
+        client_id: String,
+        framework_ids: Vec<String>,
+    },
     #[error("The ishare party {0} does not seem to exist")]
     NotFound(String),
     #[error("no active membership with the required agreements found for dataspaces: {0}")]
